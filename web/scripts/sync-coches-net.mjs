@@ -171,10 +171,18 @@ async function makeThumb(page, src) {
 }
 
 // --- Emparejado coches.net <-> base de datos -------------------------------
+// Nombre del coche tal como se guarda en la web: el título del anuncio sin la marca
+// (p. ej. "Clase C Coupe C 220 d"). Se usa al crear el coche y al emparejarlo.
+function titleModel(cn) {
+  const make = cn.make.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return (cn.title ?? "").replace(new RegExp(`^\\s*${make}\\s+`, "i"), "").trim() || cn.model;
+}
+
+// Mismo coche = misma marca, mismo año y mismo nombre completo del anuncio.
+// No basta con el modelo de coches.net ("Clase C"): confundía, por ejemplo,
+// un Clase C Coupé con un Clase C Cabrio del mismo año.
 function sameCar(cn, row) {
-  if (row.brand !== brandOf(cn.make) || row.year !== cn.year) return false;
-  const m = norm(cn.model), r = norm(row.model);
-  return r === m || r.startsWith(m + " ");
+  return row.brand === brandOf(cn.make) && row.year === cn.year && norm(row.model) === norm(titleModel(cn));
 }
 
 // Entre varios candidatos iguales (mismo modelo y año), el de precio más cercano.
@@ -252,7 +260,7 @@ async function main() {
         summary.skipped.push(`${label} (no se pudo descargar ninguna foto)`);
         continue;
       }
-      const model = (cn.title ?? "").replace(new RegExp(`^\\s*${cn.make.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s+`, "i"), "").trim() || cn.model;
+      const model = titleModel(cn);
       await api.insert({
         brand: brandOf(cn.make), model, year: cn.year, price: cn.price, km: cn.km ?? null,
         fuel_type: cn.fuelType ?? null, transmission: TRANS[det.transmission] ?? null,
