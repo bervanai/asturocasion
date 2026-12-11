@@ -47,19 +47,47 @@ const colorOf = (c) => {
 };
 
 // --- Supabase -------------------------------------------------------------
-async function supabaseCreds() {
+// La clave anon de Supabase es pública (va embebida en el bundle de la web), así que no se
+// guarda en el repositorio: se lee de la web en cada ejecución.
+async function supabaseCreds(page) {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const key = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
   if (url && key) return { url, key };
-  // La clave anon es pública: va embebida en el bundle de la web.
-  const html = await (await fetch(SITE_URL)).text();
+
+  // 1) Petición directa.
+  try {
+    const creds = await credsFromSite(async (u) => {
+      const res = await fetch(u);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.text();
+    });
+    if (creds) return creds;
+  } catch {
+    // Vercel puede frenar peticiones automáticas con su control de seguridad (403): se usa el navegador.
+  }
+
+  // 2) Con el navegador, que pasa el control de seguridad de Vercel como un visitante normal.
+  await page.goto(SITE_URL, { waitUntil: "domcontentloaded", timeout: 60000 });
+  await page.waitForFunction(
+    () => !/Security Checkpoint/i.test(document.title) && !!document.querySelector('script[src*="/assets/"]'),
+    null,
+    { timeout: 45000 },
+  );
+  const creds = await credsFromSite(async (u) =>
+    u === SITE_URL ? page.content() : page.evaluate(async (src) => (await fetch(src)).text(), u),
+  );
+  if (creds) return creds;
+  throw new Error("No encuentro las credenciales de Supabase en el bundle de la web");
+}
+
+async function credsFromSite(get) {
+  const html = await get(SITE_URL);
   const js = html.match(/\/assets\/[^"]+\.js/)?.[0];
-  if (!js) throw new Error("No encuentro el bundle de la web para leer las credenciales");
-  const src = await (await fetch(new URL(js, SITE_URL))).text();
+  if (!js) return null;
+  const src = await get(new URL(js, SITE_URL).href);
   const u = src.match(/https:\/\/[a-z0-9]+\.supabase\.co/)?.[0];
   const k = src.match(/eyJ[\w-]+\.eyJ[\w-]+\.[\w-]+/)?.[0];
-  if (!u || !k) throw new Error("No encuentro las credenciales de Supabase en el bundle");
-  return { url: u, key: k };
+  return u && k ? { url: u, key: k } : null;
 }
 
 function db({ url, key }) {
@@ -193,10 +221,15 @@ function bestMatch(cn, candidates) {
 }
 
 async function main() {
-  const creds = await supabaseCreds();
-  const api = db(creds);
   const browser = await chromium.launch({ headless: true, args: ["--no-sandbox"] });
   const page = await (await browser.newContext({ userAgent: UA, locale: "es-ES" })).newPage();
+  let api;
+  try {
+    api = db(await supabaseCreds(page));
+  } catch (e) {
+    await browser.close();
+    throw e;
+  }
   const summary = { added: [], price: [], sold: [], reactivated: [], skipped: [], thumbs: [] };
 
   try {
